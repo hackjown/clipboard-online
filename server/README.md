@@ -52,7 +52,8 @@ CLIP_DATA_DIR=./data python tools/seed_demo.py   # 可选：灌示例数据（�
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `CLIP_REGISTER` | 开 | `0` 关闭注册 |
+| `CLIP_REGISTER` | 开 | `0` 关闭注册（后台 `/admin` 里的开关优先） |
+| `CLIP_ADMIN` | 空 | 指定管理员用户名，逗号分隔；不设时第一个注册的账号是管理员 |
 | `CLIP_MAX_UPLOAD_MB` | 200 | 单文件上限 |
 | `CLIP_BARK_ALLOW_PRIVATE` | 关 | `1` 允许 Bark 地址指向内网 / 本机（自建 Bark、或服务器处于 fake-IP 代理环境时用；默认为防 SSRF 而拒绝）。官方 `api.day.app` 及子域名不受此限制。例：`docker run -d -p 8100:8099 -e CLIP_BARK_ALLOW_PRIVATE=1 -v clip-data:/data ghcr.io/hackjown/clipboard-online/clipboard-online:latest` |
 | `CLIP_MAX_TEXT_KB` | 1024 | 单条文本上限 |
@@ -60,7 +61,8 @@ CLIP_DATA_DIR=./data python tools/seed_demo.py   # 可选：灌示例数据（�
 
 ## 主要接口
 
-- `POST /api/register|login` · `POST /api/logout` · `GET /api/me`
+- `POST /api/register|login` · `POST /api/logout` · `GET /api/me` · `POST /api/account/password`
+- 后台（仅管理员）：`GET /admin` · `GET /api/admin/overview|users|items` · `POST|PATCH|DELETE /api/admin/users[/{id}]` · `POST /api/admin/items/delete` · `POST /api/admin/items/{id}/unshare` · `POST /api/admin/maintenance` · `PUT /api/admin/settings`
 - `GET /api/items?scope=&tag=&starred=`
 - `POST /content` `{content, visibility, expires_in}` · `POST /upload_file`（multipart + visibility + expires_in）
 - `POST /api/items/{id}/share` · `DELETE .../share` · `GET /api/share/{token}` · `GET /s/{token}`

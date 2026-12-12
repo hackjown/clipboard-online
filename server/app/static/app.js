@@ -1423,10 +1423,29 @@
     }).catch((e) => { box.replaceChildren(h('p', { class: 'err', text: e.message })); });
   }
 
+  // ---- 修改自己的登录密码 ----
+  function openChangePassword() {
+    const oldI = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+    const newI = h('input', { type: 'password', autocomplete: 'new-password', minlength: '6', maxlength: '128', required: true });
+    const err = h('p', { class: 'err', hidden: true });
+    const ok = h('button', { type: 'submit', class: 'btn btn--accent', text: '修改密码' });
+    const f = h('form', { class: 'auth-form' },
+      h('label', { class: 'field' }, h('span', { text: '当前密码' }), oldI),
+      h('label', { class: 'field' }, h('span', { text: '新密码（6–128 位）' }), newI),
+      err, h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: () => closeSheet() }, '取消'), ok));
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault(); err.hidden = true; ok.disabled = true;
+      try { await api('/api/account/password', { method: 'POST', body: { old_password: oldI.value, new_password: newI.value } }); closeSheet(); toast('密码已修改，其他设备需重新登录'); }
+      catch (ex) { err.textContent = ex.message; err.hidden = false; ok.disabled = false; }
+    });
+    showSheet('password', h('div', {}, h('h2', { id: 'sheetTitle', text: '修改登录密码' }), f));
+  }
+
   function openAccountMenu() {
     if (!state.user) { openAuth('login'); return; }
     showSheet('account', h('div', {}, h('h2', { id: 'sheetTitle', text: '@' + state.user.username }),
       h('div', { class: 'pick' },
+        state.user.is_admin ? h('button', { type: 'button', onclick: () => { location.href = '/admin'; } }, h('span', { class: 'pk-ico pk-file' }, icon('user')), h('span', {}, h('b', { text: '后台管理' }), h('small', { text: '用户与数据管理 · 仅管理员' }))) : null,
         h('button', { type: 'button', onclick: () => openVault() }, h('span', { class: 'pk-ico pk-text' }, icon('key')), h('span', {}, h('b', { text: '密码库（E2EE）' }), h('small', { text: '账号密码 · 2FA 验证码 · 端到端加密' }))),
         h('button', { type: 'button', onclick: () => openPairModal() }, h('span', { class: 'pk-ico pk-file' }, icon('share')), h('span', {}, h('b', { text: '扫码配对客户端' }), h('small', { text: '手机扫码免输地址和密码登录' }))),
         h('button', { type: 'button', onclick: () => { closeSheet(); setScope('private'); } }, h('span', { class: 'pk-ico pk-text' }, icon('lock')), h('span', {}, h('b', { text: '我的私有' }), h('small', { text: `${state.counts.private} 条` }))),
@@ -1434,12 +1453,13 @@
         h('button', { type: 'button', onclick: () => openTrash() }, h('span', { class: 'pk-ico pk-file' }, icon('trash')), h('span', {}, h('b', { text: '回收站' }), h('small', { text: '7 天内误删内容可恢复' }))),
         h('button', { type: 'button', onclick: () => openAccountStats() }, h('span', { class: 'pk-ico pk-text' }, icon('download')), h('span', {}, h('b', { text: '空间统计与一键备份' }), h('small', { text: '查看占用 · 导出全部数据 ZIP' }))),
         h('button', { type: 'button', onclick: () => openClipSync() }, h('span', { class: 'pk-ico pk-text' }, icon('copy')), h('span', {}, h('b', { text: '多设备剪贴板同步' }), h('small', { text: '文本与图片 · 设备列表' }))),
+        h('button', { type: 'button', onclick: () => openChangePassword() }, h('span', { class: 'pk-ico pk-text' }, icon('lock')), h('span', {}, h('b', { text: '修改登录密码' }), h('small', { text: '改完后其他设备需重新登录' }))),
         h('button', { type: 'button', onclick: () => openBarkSettings() }, h('span', { class: 'pk-ico pk-text' }, icon('check')), h('span', {}, h('b', { text: 'Bark 推送' }), h('small', { text: '新私有内容推送到 iPhone' }))),
         h('button', { type: 'button', onclick: () => openClearMenu() }, h('span', { class: 'pk-ico pk-file' }, icon('trash')), h('span', {}, h('b', { text: '清空内容' }), h('small', { text: '只清自己的' }))),
         h('button', { type: 'button', class: 'danger-row', onclick: async () => { await api('/api/logout', { method: 'POST' }); state.user = null; closeSheet(); toast('已退出'); updateChrome(0); setScope('public'); } },
           h('span', { class: 'pk-ico pk-all' }, icon('logout')), h('span', {}, h('b', { text: '退出登录' }), h('small', { text: '回到访客模式' })))),
       themePicker(),
-      h('p', { class: 'hint', style: 'margin:6px 0 10px', text: `服务器版本 ${(state.cfg && state.cfg.version) || '未知（早于 0.1.8）'} · 网页 0.1.22` }),
+      h('p', { class: 'hint', style: 'margin:6px 0 10px', text: `服务器版本 ${(state.cfg && state.cfg.version) || '未知（早于 0.1.8）'} · 网页 0.1.23` }),
       h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: () => closeSheet() }, '取消'))));
   }
 

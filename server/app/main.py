@@ -13,6 +13,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import tempfile
 import threading
 import time
@@ -196,6 +197,21 @@ class Hub:
             self.clients = [(w, u) for w, u in self.clients if w is not ws]
             self.devices.pop(id(ws), None)
 
+    def online_count(self, user_id: Optional[str] = None) -> int:
+        with self.lock:
+            return sum(1 for _, u in self.clients if user_id is None or u == user_id)
+
+    async def kick(self, user_id: str) -> None:
+        """断开某账号的全部实时连接（停用 / 强制下线 / 删除账号时）。"""
+        with self.lock:
+            targets = [w for w, u in self.clients if u == user_id]
+        for w in targets:
+            try:
+                await asyncio.wait_for(w.close(code=4401), timeout=2.0)
+            except Exception:  # noqa: BLE001
+                pass
+            self.disconnect(w)
+
     def online_devices(self, user_id: str) -> set[str]:
         with self.lock:
             return {self.devices[id(w)] for w, u in self.clients if u == user_id and id(w) in self.devices}
@@ -240,6 +256,7 @@ class Store:
             if not p.exists():
                 self._write_json(p, default)
         self._migrate()
+        self.ensure_admin()
 
     def _write_json(self, path: Path, data: Any) -> None:
         fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=".tmp-", suffix=".json")
@@ -300,7 +317,7 @@ class Store:
                 return u
         return None
 
-    def create_user(self, username: str, password: str) -> dict:
+    def create_user(self, username: str, password: str, role: Optional[str] = None) -> dict:
         with self.lock:
             users = self._read_json(self.users_path) or []
             if not isinstance(users, list):
@@ -309,9 +326,160 @@ class Store:
                 raise ValueError("用户名已被占用")
             user = {"id": uuidlib.uuid4().hex, "username": username,
                     "password_hash": hash_password(password), "created_at": time.time()}
+            # 第一个注册的账号自动成为管理员（之后可在后台增减管理员）
+            if role == "admin" or not any(u.get("role") == "admin" for u in users):
+                user["role"] = "admin"
             users.append(user)
             self._write_json(self.users_path, users)
             return {"id": user["id"], "username": user["username"], "created_at": user["created_at"]}
+
+    # ---- 后台：用户管理 ----
+    def ensure_admin(self) -> None:
+        """老数据迁移：没有任何管理员时，把最早注册的账号设为管理员。"""
+        with self.lock:
+            users = self.list_users()
+            if users and not any(u.get("role") == "admin" for u in users):
+                first = min(users, key=lambda u: u.get("created_at") or 0)
+                first["role"] = "admin"
+                self._write_json(self.users_path, users)
+
+    def update_user(self, uid: str, **fields) -> Optional[dict]:
+        with self.lock:
+            users = self.list_users()
+            for u in users:
+                if u.get("id") == uid:
+                    for k, v in fields.items():
+                        if v is None:
+                            u.pop(k, None)
+                        else:
+                            u[k] = v
+                    self._write_json(self.users_path, users)
+                    return dict(u)
+            return None
+
+    def rename_user(self, uid: str, username: str) -> dict:
+        with self.lock:
+            users = self.list_users()
+            if any(u.get("id") != uid and u.get("username", "").lower() == username.lower() for u in users):
+                raise ValueError("用户名已被占用")
+            for u in users:
+                if u.get("id") == uid:
+                    u["username"] = username
+                    self._write_json(self.users_path, users)
+                    items = self._raw_items()
+                    dirty = False
+                    for i in items:
+                        if i.get("owner_id") == uid:
+                            i["owner_username"] = username
+                            dirty = True
+                    if dirty:
+                        self._write_json(self.items_path, items)
+                    return dict(u)
+            raise KeyError(uid)
+
+    def _drop_key(self, path: Path, key: str) -> None:
+        d = self._read_json(path)
+        if isinstance(d, dict) and key in d:
+            d.pop(key, None)
+            self._write_json(path, d)
+
+    def delete_user(self, uid: str) -> int:
+        """删除账号及其全部数据（条目、文件、缩略图、收藏/标签、Bark、设备、同步剪贴板、密码库）。返回删除的条目数。"""
+        with self.lock:
+            users = self.list_users()
+            keep_u = [u for u in users if u.get("id") != uid]
+            if len(keep_u) == len(users):
+                raise KeyError(uid)
+            items = self._raw_items()
+            keep, gone = [], []
+            for i in items:
+                (gone if i.get("owner_id") == uid else keep).append(i)
+            for i in gone:
+                self._unlink(i)
+            if gone:
+                self._write_json(self.items_path, keep)
+            for path in (self.meta_path, self.bark_path, self.devices_path, self.clipsync_path, self.vaults_path):
+                self._drop_key(path, uid)
+            img = self.clipsync_img_path(uid)
+            if img.is_file():
+                try:
+                    img.unlink()
+                except OSError:
+                    pass
+            self._write_json(self.users_path, keep_u)
+            return len(gone)
+
+    def admin_delete_items(self, uids: set[str]) -> list[dict]:
+        """管理员彻底删除任意用户的条目（含回收站）。"""
+        with self.lock:
+            items = self._raw_items()
+            keep, gone = [], []
+            for i in items:
+                (gone if i.get("uuid") in uids else keep).append(i)
+            for i in gone:
+                self._unlink(i)
+            if gone:
+                self._write_json(self.items_path, keep)
+            return gone
+
+    def purge_all_trash(self) -> tuple[int, int]:
+        with self.lock:
+            items = self._raw_items()
+            keep, gone = [], []
+            for i in items:
+                (gone if i.get("deleted_at") else keep).append(i)
+            for i in gone:
+                self._unlink(i)
+            if gone:
+                self._write_json(self.items_path, keep)
+            return len(gone), sum(int(i.get("size") or 0) for i in gone)
+
+    def clean_orphans(self) -> tuple[int, int]:
+        """删除 uploads / thumbs 里没有任何条目引用的孤儿文件。"""
+        with self.lock:
+            items = self._raw_items()
+            names = {i.get("filename") for i in items if i.get("type") == "file"}
+            uids = {re.sub(r"[^A-Za-z0-9_-]", "", i.get("uuid") or "") for i in items}
+            n = size = 0
+            for p in list(self.uploads.iterdir()):
+                if p.is_file() and p.name not in names:
+                    try:
+                        size += p.stat().st_size
+                        p.unlink()
+                        n += 1
+                    except OSError:
+                        pass
+            for p in list(self.thumbs.iterdir()):
+                if p.is_file() and p.suffix == ".webp" and p.stem not in uids:
+                    try:
+                        size += p.stat().st_size
+                        p.unlink()
+                        n += 1
+                    except OSError:
+                        pass
+            return n, size
+
+    def all_vaults(self) -> dict:
+        with self.lock:
+            d = self._read_json(self.vaults_path)
+            return d if isinstance(d, dict) else {}
+
+    def all_devices(self) -> dict:
+        with self.lock:
+            d = self._read_json(self.devices_path)
+            return d if isinstance(d, dict) else {}
+
+    def admin_settings(self) -> dict:
+        with self.lock:
+            d = self._read_json(self.dir / "admin_settings.json")
+            return d if isinstance(d, dict) else {}
+
+    def set_admin_settings(self, **fields) -> dict:
+        with self.lock:
+            d = self.admin_settings()
+            d.update(fields)
+            self._write_json(self.dir / "admin_settings.json", d)
+            return d
 
     # meta
     def get_meta(self, user_id: str) -> dict:
@@ -703,7 +871,7 @@ except OSError:  # pragma: no cover
 FEATURES = [
     "bark", "archive", "office", "vault", "edit", "preview", "share", "share_lock",
     "ws", "tags", "version", "clipsync", "image_clipsync", "devices",
-    "thumb", "pair", "trash", "batch", "export", "e2ee_item",
+    "thumb", "pair", "trash", "batch", "export", "e2ee_item", "admin",
 ]
 
 
@@ -815,7 +983,17 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
     except Exception:  # noqa: BLE001
         instance_id = "unknown"
     hub = Hub()
-    allow_reg = allow_register if allow_register is not None else _env_bool("CLIP_REGISTER", True)
+    reg_default = allow_register if allow_register is not None else _env_bool("CLIP_REGISTER", True)
+
+    def reg_open() -> bool:
+        """注册开关：后台设置优先，没设置过就用环境变量 CLIP_REGISTER。"""
+        v = store.admin_settings().get("register")
+        return reg_default if v is None else bool(v)
+
+    env_admins = {x.strip().lower() for x in os.environ.get("CLIP_ADMIN", "").split(",") if x.strip()}
+
+    def is_admin_user(u: Optional[dict]) -> bool:
+        return bool(u) and (u.get("role") == "admin" or u.get("username", "").lower() in env_admins)
     max_upload = (max_upload_mb if max_upload_mb is not None else _env_int("CLIP_MAX_UPLOAD_MB", 200)) * 1024 * 1024
     max_text = _env_int("CLIP_MAX_TEXT_KB", 1024) * 1024
     bark_private = bark_allow_private if bark_allow_private is not None else _env_bool("CLIP_BARK_ALLOW_PRIVATE", False)
@@ -849,6 +1027,12 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
                 return None
         except ValueError:
             return None
+        u = store.find_user(uid=uid)
+        if not u or u.get("disabled"):
+            return None
+        # 强制下线 / 改密码：此时间之前签发的令牌全部作废（签发时间 = 过期时间 - TTL）
+        if int(exp) - TTL < int(u.get("sess_after") or 0):
+            return None
         return uid
 
     def current_user(request: Request) -> Optional[dict]:
@@ -863,7 +1047,10 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
         u = store.find_user(uid=uid)
         if not u:
             return None
-        return {"id": u["id"], "username": u["username"], "created_at": u.get("created_at")}
+        out = {"id": u["id"], "username": u["username"], "created_at": u.get("created_at")}
+        if is_admin_user(u):
+            out["is_admin"] = True
+        return out
 
     def require_user(request: Request) -> dict:
         u = current_user(request)
@@ -900,7 +1087,7 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
         resp.headers.setdefault("Referrer-Policy", "same-origin")
         resp.headers.setdefault("X-Frame-Options", "DENY")
         path = request.url.path
-        if path in ("/", "/add_content", "/upload_file") or path.startswith("/api/") or path.startswith("/download/") or path.startswith("/s/"):
+        if path in ("/", "/add_content", "/upload_file", "/admin") or path.startswith("/api/") or path.startswith("/download/") or path.startswith("/s/"):
             resp.headers["Cache-Control"] = "no-store"
         return resp
 
@@ -929,7 +1116,7 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
     @app.get("/api/config")
     def config(request: Request):
         u = current_user(request)
-        return {"auth": True, "authed": u is not None, "user": u, "register": allow_reg,
+        return {"auth": True, "authed": u is not None, "user": u, "register": reg_open(),
                 "version": VERSION, "features": FEATURES,
                 "max_upload": max_upload, "max_text": max_text,
                 "expiry_default": {"public": 86400, "private": 0},
@@ -960,7 +1147,7 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
 
     @app.post("/api/register")
     async def register(request: Request):
-        if not allow_reg:
+        if not reg_open():
             raise HTTPException(403, "当前已关闭注册")
         ip = request.client.host if request.client else "?"
         if not _rate_ok(ip):
@@ -980,6 +1167,9 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
         except ValueError as e:
             _rate_fail(ip)
             raise HTTPException(409, str(e))
+        store.update_user(user["id"], last_login_at=time.time(), last_login_ip=ip)
+        if is_admin_user(store.find_user(uid=user["id"])):
+            user["is_admin"] = True
         token = make_token(user["id"])
         resp = JSONResponse({"ok": True, "user": user, "token": token})
         _set_session(resp, request, user["id"])
@@ -1000,8 +1190,13 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
         if not u or not verify_password(password, u["password_hash"]):
             _rate_fail(ip)
             raise HTTPException(401, "用户名或密码不正确")
+        if u.get("disabled"):
+            raise HTTPException(403, "该账号已被管理员停用")
         fails.pop(ip, None)
+        store.update_user(u["id"], last_login_at=time.time(), last_login_ip=ip)
         user = {"id": u["id"], "username": u["username"], "created_at": u.get("created_at")}
+        if is_admin_user(u):
+            user["is_admin"] = True
         token = make_token(u["id"])
         resp = JSONResponse({"ok": True, "user": user, "token": token})
         _set_session(resp, request, u["id"])
@@ -2446,6 +2641,354 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
         if deleted:
             await hub.broadcast({"type": "vault_update", "rev": 0}, public=False, owner_id=me["id"])
         return {"ok": True, "deleted": deleted}
+
+    # ==================== 后台：用户与数据管理（仅管理员）====================
+    # 管理员：第一个注册的账号自动成为管理员；也可用环境变量 CLIP_ADMIN=用户名1,用户名2 指定；后台里可再增减。
+    def require_admin(request: Request) -> dict:
+        me = require_user(request)
+        if not me.get("is_admin"):
+            raise HTTPException(403, "需要管理员权限")
+        return me
+
+    @app.get("/admin")
+    def admin_page():
+        return FileResponse(STATIC_DIR / "admin.html")
+
+    def _admin_user_row(u: dict, items: list[dict], vaults: dict, devices: dict) -> dict:
+        mine = [i for i in items if i.get("owner_id") == u["id"]]
+        active = [i for i in mine if not i.get("deleted_at")]
+        trash = [i for i in mine if i.get("deleted_at")]
+        return {
+            "id": u["id"], "username": u["username"], "created_at": u.get("created_at"),
+            "last_login_at": u.get("last_login_at"), "last_login_ip": u.get("last_login_ip") or "",
+            "is_admin": is_admin_user(u), "admin_by_env": u.get("username", "").lower() in env_admins,
+            "disabled": bool(u.get("disabled")),
+            "items": len(active),
+            "text_items": sum(1 for i in active if i.get("type") == "text"),
+            "file_items": sum(1 for i in active if i.get("type") == "file"),
+            "public_items": sum(1 for i in active if i.get("visibility") == "public"),
+            "bytes": sum(int(i.get("size") or 0) for i in active),
+            "trash_items": len(trash), "trash_bytes": sum(int(i.get("size") or 0) for i in trash),
+            "shares": sum(1 for i in active if i.get("share_token")),
+            "vault": u["id"] in vaults, "vault_items": int((vaults.get(u["id"]) or {}).get("item_count") or 0),
+            "devices": len(devices.get(u["id"]) or {}),
+            "online": hub.online_count(u["id"]),
+        }
+
+    @app.get("/api/admin/overview")
+    def admin_overview(request: Request):
+        require_admin(request)
+        users = store.list_users()
+        items = store.list_items(include_trash=True)
+        active = [i for i in items if not i.get("deleted_at")]
+        trash = [i for i in items if i.get("deleted_at")]
+        try:
+            du = shutil.disk_usage(store.dir)
+            disk = {"total": du.total, "used": du.used, "free": du.free}
+        except OSError:
+            disk = None
+        def dir_size(p: Path) -> int:
+            try:
+                return sum(f.stat().st_size for f in p.iterdir() if f.is_file())
+            except OSError:
+                return 0
+        return {
+            "ok": True, "version": VERSION, "instance": instance_id,
+            "users": len(users), "admins": sum(1 for u in users if is_admin_user(u)),
+            "disabled": sum(1 for u in users if u.get("disabled")),
+            "items": len(active),
+            "text_items": sum(1 for i in active if i.get("type") == "text"),
+            "file_items": sum(1 for i in active if i.get("type") == "file"),
+            "public_items": sum(1 for i in active if i.get("visibility") == "public"),
+            "private_items": sum(1 for i in active if i.get("visibility") != "public"),
+            "bytes": sum(int(i.get("size") or 0) for i in active),
+            "trash_items": len(trash), "trash_bytes": sum(int(i.get("size") or 0) for i in trash),
+            "shares": sum(1 for i in active if i.get("share_token")),
+            "vaults": len(store.all_vaults()),
+            "online": hub.online_count(),
+            "uploads_bytes": dir_size(store.uploads), "thumbs_bytes": dir_size(store.thumbs),
+            "disk": disk,
+            "register": reg_open(), "register_env": reg_default,
+            "max_upload": max_upload, "max_text": max_text,
+        }
+
+    @app.get("/api/admin/users")
+    def admin_users(request: Request):
+        require_admin(request)
+        items = store.list_items(include_trash=True)
+        vaults, devices = store.all_vaults(), store.all_devices()
+        rows = [_admin_user_row(u, items, vaults, devices) for u in store.list_users()]
+        rows.sort(key=lambda r: r.get("created_at") or 0)
+        return {"ok": True, "users": rows}
+
+    async def _json_body(request: Request) -> dict:
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(400, "请求格式错误")
+        if not isinstance(body, dict):
+            raise HTTPException(400, "请求格式错误")
+        return body
+
+    def _check_pw(pw: Any) -> str:
+        if not isinstance(pw, str) or len(pw) < 6 or len(pw) > 128:
+            raise HTTPException(400, "密码需 6–128 位")
+        return pw
+
+    @app.post("/api/admin/users")
+    async def admin_create_user(request: Request):
+        require_admin(request)
+        body = await _json_body(request)
+        username = str(body.get("username") or "").strip()
+        if not _USER_RE.match(username):
+            raise HTTPException(400, "用户名需 2–32 位，仅字母数字汉字、下划线、点、短横线")
+        pw = _check_pw(body.get("password"))
+        try:
+            user = store.create_user(username, pw, role="admin" if body.get("is_admin") is True else None)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        return {"ok": True, "user": user}
+
+    def _admins_left(excluding: str) -> int:
+        return sum(1 for u in store.list_users() if u["id"] != excluding and is_admin_user(u) and not u.get("disabled"))
+
+    @app.patch("/api/admin/users/{user_id}")
+    async def admin_update_user(request: Request, user_id: str):
+        me = require_admin(request)
+        body = await _json_body(request)
+        u = store.find_user(uid=user_id)
+        if not u:
+            raise HTTPException(404, "账号不存在")
+        self_edit = user_id == me["id"]
+        kick = False
+        if "username" in body:
+            name = str(body.get("username") or "").strip()
+            if not _USER_RE.match(name):
+                raise HTTPException(400, "用户名需 2–32 位，仅字母数字汉字、下划线、点、短横线")
+            try:
+                store.rename_user(user_id, name)
+            except ValueError as e:
+                raise HTTPException(409, str(e))
+        if "disabled" in body:
+            dis = body.get("disabled") is True
+            if dis and self_edit:
+                raise HTTPException(400, "不能停用自己")
+            if dis and is_admin_user(u) and _admins_left(user_id) == 0:
+                raise HTTPException(400, "至少要保留一个可用的管理员")
+            store.update_user(user_id, disabled=True if dis else None)
+            kick = kick or dis
+        if "is_admin" in body:
+            want = body.get("is_admin") is True
+            if not want:
+                if self_edit:
+                    raise HTTPException(400, "不能取消自己的管理员身份")
+                if u.get("username", "").lower() in env_admins:
+                    raise HTTPException(400, "该账号由环境变量 CLIP_ADMIN 指定为管理员，需改环境变量")
+                if _admins_left(user_id) == 0:
+                    raise HTTPException(400, "至少要保留一个可用的管理员")
+            store.update_user(user_id, role="admin" if want else None)
+        new_token = None
+        if "password" in body:
+            pw = _check_pw(body.get("password"))
+            store.update_user(user_id, password_hash=hash_password(pw), sess_after=int(time.time()))
+            kick = True
+            if self_edit:
+                new_token = make_token(user_id)
+        if body.get("logout") is True:
+            if self_edit:
+                raise HTTPException(400, "不能强制下线自己，请用「退出登录」")
+            store.update_user(user_id, sess_after=int(time.time()))
+            kick = True
+        if kick and not self_edit:
+            await hub.kick(user_id)
+        items = store.list_items(include_trash=True)
+        row = _admin_user_row(store.find_user(uid=user_id), items, store.all_vaults(), store.all_devices())
+        resp = JSONResponse({"ok": True, "user": row})
+        if new_token:
+            _set_session(resp, request, user_id)
+        return resp
+
+    @app.delete("/api/admin/users/{user_id}")
+    async def admin_delete_user(request: Request, user_id: str):
+        me = require_admin(request)
+        if user_id == me["id"]:
+            raise HTTPException(400, "不能删除自己")
+        u = store.find_user(uid=user_id)
+        if not u:
+            raise HTTPException(404, "账号不存在")
+        if is_admin_user(u) and _admins_left(user_id) == 0:
+            raise HTTPException(400, "至少要保留一个可用的管理员")
+        had_public = any(i.get("owner_id") == user_id and i.get("visibility") == "public" for i in store.list_items())
+        await hub.kick(user_id)
+        n = store.delete_user(user_id)
+        if had_public:
+            await emit("clear", owner_id=user_id, visibility="public")
+        return {"ok": True, "removed_items": n}
+
+    def _admin_item(i: dict) -> dict:
+        out = {
+            "uuid": i.get("uuid"), "type": i.get("type"), "created": i.get("created", 0), "updated": i.get("updated"),
+            "size": int(i.get("size") or 0), "visibility": i.get("visibility", "public"),
+            "owner_id": i.get("owner_id"), "owner_username": i.get("owner_username") or "",
+            "expires_at": i.get("expires_at"), "deleted_at": i.get("deleted_at"),
+            "encrypted": bool(i.get("encrypted")),
+            "has_share": bool(i.get("share_token")), "share_expires_at": i.get("share_expires_at"),
+            "share_views": int(i.get("share_views") or 0), "share_max_views": i.get("share_max_views"),
+            "share_has_password": bool(i.get("share_password_hash")),
+            "source": i.get("source") or "",
+        }
+        if i.get("type") == "text":
+            c = i.get("content") or ""
+            out["preview"] = "（端到端加密内容）" if out["encrypted"] else c[:300]
+            out["length"] = len(c)
+        else:
+            out["filename"] = i.get("filename") or ""
+            out["mime"] = i.get("mime") or guess_mime(out["filename"])
+            out["previewable"] = preview_kind(out["filename"])
+        return out
+
+    @app.get("/api/admin/items")
+    def admin_items(request: Request, q: str = "", owner: str = "", type: str = "", vis: str = "",
+                    status: str = "", sort: str = "new", offset: int = 0, limit: int = 50):
+        require_admin(request)
+        items = store.list_items(include_trash=True)
+        if status == "trash":
+            items = [i for i in items if i.get("deleted_at")]
+        elif status == "all":
+            pass
+        else:
+            items = [i for i in items if not i.get("deleted_at")]
+        if status == "shared":
+            items = [i for i in items if i.get("share_token")]
+        if status == "expiring":
+            items = [i for i in items if i.get("expires_at")]
+        if owner:
+            items = [i for i in items if i.get("owner_id") == owner]
+        if type in ("text", "file"):
+            items = [i for i in items if i.get("type") == type]
+        if vis in ("public", "private"):
+            items = [i for i in items if (i.get("visibility") or "public") == vis]
+        ql = q.strip().lower()
+        if ql:
+            def hit(i: dict) -> bool:
+                hay = [i.get("owner_username") or "", i.get("filename") or "", i.get("note") or ""]
+                if i.get("type") == "text" and not i.get("encrypted"):
+                    hay.append(i.get("content") or "")
+                return any(ql in str(x).lower() for x in hay)
+            items = [i for i in items if hit(i)]
+        if sort == "size":
+            items.sort(key=lambda i: int(i.get("size") or 0), reverse=True)
+        elif sort == "old":
+            items.sort(key=lambda i: i.get("created") or 0)
+        total = len(items)
+        total_bytes = sum(int(i.get("size") or 0) for i in items)
+        limit = max(1, min(int(limit or 50), 200))
+        offset = max(0, int(offset or 0))
+        return {"ok": True, "total": total, "total_bytes": total_bytes, "offset": offset,
+                "items": [_admin_item(i) for i in items[offset:offset + limit]]}
+
+    @app.get("/api/admin/items/{uid}")
+    def admin_item(request: Request, uid: str):
+        require_admin(request)
+        it = store.get_item(uid, include_trash=True)
+        if not it:
+            raise HTTPException(404, "条目不存在")
+        out = _admin_item(it)
+        if it.get("type") == "text" and not it.get("encrypted"):
+            out["content"] = it.get("content") or ""
+        return {"ok": True, "item": out}
+
+    @app.get("/api/admin/items/{uid}/file")
+    def admin_item_file(request: Request, uid: str, inline: int = 0):
+        require_admin(request)
+        it = store.get_item(uid, include_trash=True)
+        if not it or it.get("type") != "file":
+            raise HTTPException(404, "文件不存在")
+        path = store.file_path(it.get("filename") or "")
+        if not path or not path.is_file():
+            raise HTTPException(404, "文件不存在")
+        return serve_file(path, it["filename"], it.get("mime"), bool(inline))
+
+    @app.post("/api/admin/items/delete")
+    async def admin_delete_items(request: Request):
+        require_admin(request)
+        body = await _json_body(request)
+        ids = body.get("uuids")
+        if not isinstance(ids, list) or not ids or not all(isinstance(x, str) for x in ids) or len(ids) > 1000:
+            raise HTTPException(400, "缺少 uuids")
+        gone = store.admin_delete_items(set(ids))
+        for i in gone:
+            oid = i.get("owner_id")
+            if oid:
+                meta = store.get_meta(oid)
+                u = i.get("uuid")
+                if u in meta["favorites"] or u in meta["pins"] or u in meta["tags"]:
+                    meta["favorites"] = [x for x in meta["favorites"] if x != u]
+                    meta["pins"] = [x for x in meta["pins"] if x != u]
+                    meta["tags"].pop(u, None)
+                    store.save_meta(oid, meta)
+            if not i.get("deleted_at"):
+                await emit("delete", {"uuid": i.get("uuid"), "visibility": i.get("visibility"), "owner_id": oid})
+        return {"ok": True, "removed": len(gone), "bytes": sum(int(i.get("size") or 0) for i in gone)}
+
+    @app.post("/api/admin/items/{uid}/unshare")
+    async def admin_unshare(request: Request, uid: str):
+        require_admin(request)
+        it = store.get_item(uid, include_trash=True)
+        if not it:
+            raise HTTPException(404, "条目不存在")
+        store.update_item(uid, share_token=None, share_expires_at=None, share_password_hash=None,
+                          share_max_views=None, share_views=0)
+        await emit("update", {"uuid": uid, "visibility": it.get("visibility"), "owner_id": it.get("owner_id")})
+        return {"ok": True}
+
+    @app.post("/api/admin/maintenance")
+    async def admin_maintenance(request: Request):
+        require_admin(request)
+        body = await _json_body(request)
+        action = body.get("action")
+        if action == "purge_trash":
+            n, size = store.purge_all_trash()
+            return {"ok": True, "removed": n, "bytes": size}
+        if action == "purge_expired":
+            n = store.purge_expired()
+            return {"ok": True, "removed": n, "bytes": 0}
+        if action == "orphans":
+            n, size = store.clean_orphans()
+            return {"ok": True, "removed": n, "bytes": size}
+        if action == "revoke_shares":
+            n = 0
+            for i in store.list_items(include_trash=True):
+                if i.get("share_token"):
+                    store.update_item(i["uuid"], share_token=None, share_expires_at=None, share_password_hash=None,
+                                      share_max_views=None, share_views=0)
+                    n += 1
+            return {"ok": True, "removed": n, "bytes": 0}
+        raise HTTPException(400, "未知操作")
+
+    @app.put("/api/admin/settings")
+    async def admin_settings(request: Request):
+        require_admin(request)
+        body = await _json_body(request)
+        if "register" in body:
+            v = body.get("register")
+            store.set_admin_settings(register=None if v is None else bool(v))
+        return {"ok": True, "register": reg_open(), "register_env": reg_default}
+
+    # ---- 自己修改登录密码 ----
+    @app.post("/api/account/password")
+    async def change_password(request: Request):
+        me = require_user(request)
+        body = await _json_body(request)
+        full = store.find_user(uid=me["id"]) or {}
+        if not verify_password(str(body.get("old_password") or ""), full.get("password_hash") or ""):
+            raise HTTPException(403, "当前密码不正确")
+        pw = _check_pw(body.get("new_password"))
+        store.update_user(me["id"], password_hash=hash_password(pw), sess_after=int(time.time()))
+        resp = JSONResponse({"ok": True, "token": make_token(me["id"])})
+        _set_session(resp, request, me["id"])
+        await hub.kick(me["id"])
+        return resp
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket):

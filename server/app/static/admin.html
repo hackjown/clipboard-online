@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ECE6D9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#100F0D" media="(prefers-color-scheme: dark)">
+<title>Clipboard Online · 后台管理</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="adm">
+<a class="skip" href="#panel">跳到内容</a>
+
+<header class="topbar">
+  <a class="brand" href="/" aria-label="返回 Clipboard Online 主页">
+    <span class="brand-mark" id="brandMark"></span>
+    <span class="brand-name">Clipboard<b>Admin</b></span>
+  </a>
+  <nav class="topnav" aria-label="后台导航">
+    <button type="button" class="navbtn on" data-tab="overview">概览</button>
+    <button type="button" class="navbtn" data-tab="users">用户</button>
+    <button type="button" class="navbtn" data-tab="data">数据</button>
+    <button type="button" class="navbtn" data-tab="settings">设置</button>
+    <a class="navbtn" href="/">返回剪贴板</a>
+  </nav>
+  <div class="top-right">
+    <button type="button" class="iconbtn" id="themeBtn" aria-label="切换主题"></button>
+    <span class="who"><span class="avatar" id="avatar"></span><b id="whoName"></b></span>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="side" aria-label="概览">
+    <h1 class="hero">后台<br><mark>管理</mark>。</h1>
+    <p class="hero-sub">管理账号、查看和清理所有用户的数据。只有管理员能进入这里。</p>
+    <dl class="stats" id="statsSide">
+      <div><dt>用户</dt><dd data-s="users">–</dd></div>
+      <div><dt>条目</dt><dd data-s="items">–</dd></div>
+      <div><dt>占用</dt><dd data-s="bytes">–</dd></div>
+      <div><dt>在线连接</dt><dd data-s="online">–</dd></div>
+    </dl>
+    <div class="side-actions">
+      <button type="button" class="btn btn--accent" data-act="new-user"><span class="ico" data-i="plus"></span>新建用户</button>
+      <button type="button" class="btn" data-tab="data"><span class="ico" data-i="db"></span>浏览全部数据</button>
+      <a class="btn" href="/"><span class="ico" data-i="back"></span>返回剪贴板</a>
+    </div>
+    <p class="warn"><span class="ico" data-i="alert"></span><span>删除用户会同时删掉他的全部条目、文件和密码库，无法恢复。</span></p>
+  </aside>
+
+  <main class="feed" id="panel" tabindex="-1">
+    <section data-panel="overview"></section>
+    <section data-panel="users" hidden></section>
+    <section data-panel="data" hidden></section>
+    <section data-panel="settings" hidden></section>
+  </main>
+</div>
+
+<nav class="tabbar" aria-label="底部导航">
+  <button type="button" data-tab="overview" class="on"><span class="ico" data-i="chart"></span><span>概览</span></button>
+  <button type="button" data-tab="users"><span class="ico" data-i="users"></span><span>用户</span></button>
+  <button type="button" data-tab="data"><span class="ico" data-i="db"></span><span>数据</span></button>
+  <button type="button" data-tab="settings"><span class="ico" data-i="gear"></span><span>设置</span></button>
+</nav>
+
+<div class="sheet-root" id="sheet" hidden>
+  <div class="scrim" data-act="close-sheet"></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" tabindex="-1">
+    <div class="grab"><i></i></div>
+    <div class="sheet-body" id="sheetBody"></div>
+  </div>
+</div>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+<script src="/static/admin.js"></script>
+</body>
+</html>
