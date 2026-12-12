@@ -864,3 +864,9 @@ body.pv-open { overflow: hidden; }
 .adm .actions .btn span { white-space: nowrap; }
 .adm .batch-bar { flex-wrap: nowrap; }
 @media (max-width: 480px) { .adm .actions .btn { padding: 0 8px; gap: 5px; font-size: 14px; } }
+
+/* v0.1.24 顶栏后台入口（仅管理员） */
+a.navbtn { text-decoration: none; display: inline-flex; align-items: center; color: inherit; }
+.navbtn--admin { background: var(--sun); color: #17140f; border-color: var(--ink); box-shadow: var(--sh-sm); }
+.navbtn--admin:hover { background: var(--sun); color: #17140f; transform: translate(-1px, -1px); }
+.navbtn[hidden] { display: none !important; }

@@ -1089,10 +1089,23 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
         path = request.url.path
         if path in ("/", "/add_content", "/upload_file", "/admin") or path.startswith("/api/") or path.startswith("/download/") or path.startswith("/s/"):
             resp.headers["Cache-Control"] = "no-store"
+        elif path.startswith("/static/") and resp.status_code == 200:
+            resp.headers["Cache-Control"] = "no-cache"
         return resp
 
-    def page() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+    _html_cache: dict = {}
+
+    def html_page(name: str) -> HTMLResponse:
+        # 给 /static 下的 css/js 加 ?v=版本号，升级后浏览器必定拉新资源
+        body = _html_cache.get(name)
+        if body is None:
+            raw = (STATIC_DIR / name).read_text(encoding="utf-8")
+            body = re.sub(r'(/static/[\w.-]+\.(?:css|js))(?=["\'])', lambda m: f"{m.group(1)}?v={VERSION}", raw)
+            _html_cache[name] = body
+        return HTMLResponse(body, headers={"Cache-Control": "no-store"})
+
+    def page():
+        return html_page("index.html")
 
     @app.get("/")
     def index():
@@ -2171,7 +2184,7 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
                                 "<body style='font-family:sans-serif;padding:2rem'><h1>分享不存在或已过期</h1>"
                                 "<p><a href='/'>返回剪贴板</a></p>", status_code=404)
         # serve SPA share view via static share.html or inline
-        return FileResponse(STATIC_DIR / "share.html")
+        return html_page("share.html")
 
     # ---- favorites / pins / tags ----
     @app.post("/api/items/{uid}/favorite")
@@ -2652,7 +2665,7 @@ def create_app(data_dir: Optional[str] = None, allow_register: Optional[bool] = 
 
     @app.get("/admin")
     def admin_page():
-        return FileResponse(STATIC_DIR / "admin.html")
+        return html_page("admin.html")
 
     def _admin_user_row(u: dict, items: list[dict], vaults: dict, devices: dict) -> dict:
         mine = [i for i in items if i.get("owner_id") == u["id"]]

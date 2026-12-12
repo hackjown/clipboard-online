@@ -545,6 +545,8 @@
     const logged = !!state.user;
     $$('.auth-guest').forEach((e) => { e.hidden = logged; });
     $$('.auth-user').forEach((e) => { e.hidden = !logged; });
+    const navAdmin = $('#navAdmin');
+    if (navAdmin) navAdmin.hidden = !(logged && state.user.is_admin);
     if (logged) {
       $('#whoName').textContent = state.user.username;
       $('#avatar').textContent = (state.user.username[0] || '?').toUpperCase();
