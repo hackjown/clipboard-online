@@ -28,6 +28,17 @@ import UniformTypeIdentifiers
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "OpenWithChannel") {
       setupOpenWithChannel(registrar.messenger())
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PasteboardMetaChannel") {
+      // 只读 changeCount（不读内容，不会触发「允许粘贴」），用来判断回到前台时要不要读剪贴板
+      FlutterMethodChannel(name: "clipboard/pasteboard_meta", binaryMessenger: registrar.messenger())
+        .setMethodCallHandler { call, result in
+          if call.method == "changeCount" {
+            result(UIPasteboard.general.changeCount)
+          } else {
+            result(FlutterMethodNotImplemented)
+          }
+        }
+    }
   }
 
   /// 「打开方式」：系统 Open In 菜单（UIDocumentInteractionController）。

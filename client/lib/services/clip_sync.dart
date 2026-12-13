@@ -272,10 +272,40 @@ class ClipSync {
   Future<String?> _readLocal() async {
     try {
       final d = await Clipboard.getData(Clipboard.kTextPlain);
+      unawaited(_rememberChangeCount());
       return d?.text;
     } catch (_) {
       return null;
     }
+  }
+
+  // ---- iOS：用 UIPasteboard.changeCount 判断剪贴板是否变过（读 changeCount 不会弹「允许粘贴」）----
+  static const _pbMeta = MethodChannel('clipboard/pasteboard_meta');
+  static const _kIosChangeCount = 'clipsync_ios_change_count';
+
+  Future<int?> _iosChangeCount() async {
+    if (kIsWeb || !Platform.isIOS) return null;
+    try {
+      return await _pbMeta.invokeMethod<int>('changeCount');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 记下本 App 最后一次读 / 写剪贴板时的 changeCount
+  Future<void> _rememberChangeCount() async {
+    final cc = await _iosChangeCount();
+    if (cc == null) return;
+    final sp = await SharedPreferences.getInstance();
+    await sp.setInt(_kIosChangeCount, cc);
+  }
+
+  /// iOS：剪贴板自上次读 / 写后没变过 → true（此时不读，避免每次打开都弹「允许粘贴」）
+  Future<bool> _iosClipboardUnchanged() async {
+    final cc = await _iosChangeCount();
+    if (cc == null) return false;
+    final sp = await SharedPreferences.getInstance();
+    return sp.getInt(_kIosChangeCount) == cc;
   }
 
   String? _lastImgHash;
@@ -363,6 +393,7 @@ class ClipSync {
         if (bytes == null || bytes.isEmpty) return false;
         _lastImgHash = std_crypto.sha256.convert(bytes).toString();
         await Pasteboard.writeImage(bytes);
+        await _rememberChangeCount();
         lastApplied.value = clip;
         status.receivedAt = DateTime.now();
         status.receivedFrom = clip.originName;
@@ -379,6 +410,7 @@ class ClipSync {
     _guard.markRemote(clip.text);
     try {
       await Clipboard.setData(ClipboardData(text: clip.text));
+      await _rememberChangeCount();
       lastApplied.value = clip;
       status.receivedAt = DateTime.now();
       status.receivedFrom = clip.originName;
@@ -406,6 +438,18 @@ class ClipSync {
     final s = settings.value;
     if (api == null || !s.enabled) return;
     if (directionSends(s.direction) && !canPoll) {
+      if (await _iosClipboardUnchanged()) {
+        status.resumeReadAt = DateTime.now();
+        status.resumeRead = '剪贴板没变过（未读取，不弹「允许粘贴」）';
+        _touch();
+        if (directionReceives(s.direction)) {
+          try {
+            final c = await api.getClip();
+            if (c != null && c.origin != api.deviceId) await _apply(c);
+          } catch (_) {}
+        }
+        return;
+      }
       // Android 10+ 只有拿到窗口焦点后才能读剪贴板；resumed 回调往往早于焦点 → 稍等再读，读不到再试一次
       await Future<void>.delayed(const Duration(milliseconds: 600));
       var t = await _readLocal();

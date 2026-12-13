@@ -231,30 +231,39 @@ class ItemCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 12),
-          // 主操作按钮：预览/复制/解密、备注/编辑、访达
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
+          // 主操作按钮：预览/复制/解密、备注/编辑、打开方式（手机上排成一行，平分宽度）
+          Builder(builder: (context) {
+            final hasEdit = onEdit != null && item.mine && (!item.isText || !item.encrypted);
+            // 三个按钮挤一行时去掉图标，保证「备注/改名」「打开方式」文字完整显示
+            final showIcon = 1 + (hasEdit ? 1 : 0) + (onReveal != null ? 1 : 0) < 3;
+            IconData? ic(IconData d) => showIcon ? d : null;
+            final buttons = <Widget>[
               if (item.isText && !item.encrypted)
-                InkButton(label: '复制', icon: Icons.copy_rounded, onPressed: onCopy)
+                InkButton(label: '复制', icon: ic(Icons.copy_rounded), dense: true, block: true, onPressed: onCopy)
               else if (item.isText && item.encrypted)
-                InkButton(label: '解密', icon: Icons.vpn_key_outlined, variant: InkVariant.accent, onPressed: onOpen)
+                InkButton(label: '解密', icon: ic(Icons.vpn_key_outlined), dense: true, block: true, variant: InkVariant.accent, onPressed: onOpen)
               else
-                InkButton(label: '预览', icon: Icons.visibility_outlined, onPressed: onOpen),
-              if (onEdit != null && item.mine && (!item.isText || !item.encrypted))
-                InkButton(label: item.isFile ? '备注/改名' : '编辑', icon: Icons.edit_outlined, onPressed: onEdit),
+                InkButton(label: '预览', icon: ic(Icons.visibility_outlined), dense: true, block: true, onPressed: onOpen),
+              if (hasEdit)
+                InkButton(label: item.isFile ? '备注/改名' : '编辑', icon: ic(Icons.edit_outlined), dense: true, block: true, onPressed: onEdit),
               if (onReveal != null)
                 InkButton(
                   label: _revealLabel,
-                  icon: (item.filename ?? '').toLowerCase().endsWith('.apk') && _isAndroid
+                  icon: ic((item.filename ?? '').toLowerCase().endsWith('.apk') && _isAndroid
                       ? Icons.install_mobile_outlined
-                      : Icons.open_in_new,
+                      : Icons.open_in_new),
+                  dense: true,
+                  block: true,
                   onPressed: onReveal,
                 ),
-            ],
-          ),
+            ];
+            return Row(children: [
+              for (var k = 0; k < buttons.length; k++) ...[
+                if (k > 0) const SizedBox(width: 6),
+                Expanded(child: buttons[k]),
+              ],
+            ]);
+          }),
           if (onSystemShare != null ||
               onShareLink != null ||
               onFavorite != null ||
