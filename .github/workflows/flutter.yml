@@ -71,6 +71,10 @@ jobs:
       - run: flutter pub get
       - name: Build iOS (no codesign)
         run: flutter build ios --release --no-codesign
+      - name: Embed Settings.bundle（让「设置」里出现本 App 页面，可把「从其他 App 粘贴」设为允许）
+        run: |
+          cp -R ios/Settings.bundle build/ios/iphoneos/Runner.app/
+          plutil -lint build/ios/iphoneos/Runner.app/Settings.bundle/Root.plist
       - name: Package unsigned IPA
         run: |
           rm -rf Payload

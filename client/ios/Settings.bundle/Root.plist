@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>StringsTable</key>
+	<string>Root</string>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>剪贴板</string>
+			<key>FooterText</key>
+			<string>巨魔安装的 App 默认在「设置」里没有页面；带上这个设置包后，系统会显示本 App 的页面，其中「从其他 App 粘贴」可选「允许」，回到 App 同步时不再弹「允许粘贴」。</string>
+		</dict>
+	</array>
+</dict>
+</plist>
