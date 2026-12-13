@@ -683,7 +683,14 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
       if (it.filename == null) return;
       final url = widget.api.downloadUrl(it.filename!);
       final file = await _xfer.downloadToCache(filename: it.filename!, remoteUrl: url);
-      await _xfer.revealOrOpen(file);
+      if (!kIsWeb && Platform.isMacOS) {
+        await _xfer.revealOrOpen(file);
+        return;
+      }
+      final msg = await _xfer.openWith(file);
+      if (msg != null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('打开失败：$e')));
@@ -936,7 +943,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                 }
                               : null,
                           onSystemShare: () => _systemShare(it),
-                          onReveal: (!kIsWeb && Platform.isMacOS && it.isFile && it.filename != null)
+                          onReveal: (!kIsWeb && (Platform.isMacOS || FileTransferService.supportsOpenWith) && it.isFile && it.filename != null)
                               ? () => _reveal(it)
                               : null,
                           onFavorite: () async {

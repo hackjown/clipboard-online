@@ -47,7 +47,7 @@ class IdCardScanResult {
 class VisionOcr {
   static const _ch = MethodChannel('clipboard/vision_ocr');
 
-  static bool get isPlatformSupported => !kIsWeb && (Platform.isIOS || Platform.isMacOS);
+  static bool get isPlatformSupported => !kIsWeb && (Platform.isIOS || Platform.isMacOS || Platform.isAndroid);
 
   /// 检查当前系统是否支持设备端 Vision OCR
   static Future<bool> isSupported() async {

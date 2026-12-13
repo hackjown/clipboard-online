@@ -1,3 +1,6 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -67,6 +70,15 @@ class ItemCard extends StatelessWidget {
     if (n < 1024) return '$n B';
     if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
     return '${(n / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  static bool get _isAndroid => !kIsWeb && Platform.isAndroid;
+
+  /// Mac：在访达中显示；手机：打开方式（Android 的 APK 显示「安装」）
+  String get _revealLabel {
+    if (!kIsWeb && Platform.isMacOS) return '在访达中显示';
+    if (_isAndroid && (item.filename ?? '').toLowerCase().endsWith('.apk')) return '安装';
+    return '打开方式';
   }
 
   @override
@@ -234,7 +246,13 @@ class ItemCard extends StatelessWidget {
               if (onEdit != null && item.mine && (!item.isText || !item.encrypted))
                 InkButton(label: item.isFile ? '备注/改名' : '编辑', icon: Icons.edit_outlined, onPressed: onEdit),
               if (onReveal != null)
-                InkButton(label: '在访达中显示', icon: Icons.folder_open, onPressed: onReveal),
+                InkButton(
+                  label: _revealLabel,
+                  icon: (item.filename ?? '').toLowerCase().endsWith('.apk') && _isAndroid
+                      ? Icons.install_mobile_outlined
+                      : Icons.open_in_new,
+                  onPressed: onReveal,
+                ),
             ],
           ),
           if (onSystemShare != null ||

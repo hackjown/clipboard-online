@@ -2,10 +2,13 @@ import Flutter
 import UIKit
 import Vision
 import ImageIO
+import UniformTypeIdentifiers
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   static let groupId = "group.com.clipboard.online.clipboardClient"
+  /// 「打开方式」菜单的控制器需要强引用，否则菜单弹出后立即被释放
+  private var docController: UIDocumentInteractionController?
 
   override func application(
     _ application: UIApplication,
@@ -22,6 +25,56 @@ import ImageIO
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VisionOcrChannel") {
       setupVisionOcrChannel(registrar.messenger())
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "OpenWithChannel") {
+      setupOpenWithChannel(registrar.messenger())
+    }
+  }
+
+  /// 「打开方式」：系统 Open In 菜单（UIDocumentInteractionController）。
+  /// 分享面板（UIActivityViewController）对 dwg 这类文档常常不列出 CAD App，Open In 菜单按文件类型列出能打开它的 App。
+  private func setupOpenWithChannel(_ messenger: FlutterBinaryMessenger) {
+    let ch = FlutterMethodChannel(name: "clipboard/open_with", binaryMessenger: messenger)
+    ch.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "open" else { result(FlutterMethodNotImplemented); return }
+      guard let self = self,
+            let args = call.arguments as? [String: Any],
+            let path = args["path"] as? String else {
+        result(["status": "error", "message": "缺少文件路径"]); return
+      }
+      let url = URL(fileURLWithPath: path)
+      guard FileManager.default.fileExists(atPath: path) else {
+        result(["status": "error", "message": "文件不存在"]); return
+      }
+      DispatchQueue.main.async {
+        guard let host = self.topViewController() else {
+          result(["status": "error", "message": "找不到当前页面"]); return
+        }
+        let dc = UIDocumentInteractionController(url: url)
+        dc.name = url.lastPathComponent
+        if #available(iOS 14.0, *), let t = UTType(filenameExtension: url.pathExtension.lowercased()) {
+          dc.uti = t.identifier
+        }
+        self.docController = dc
+        let b = host.view.bounds
+        let rect = CGRect(x: b.midX, y: b.maxY - 80, width: 1, height: 1)
+        if dc.presentOpenInMenu(from: rect, in: host.view, animated: true) {
+          result(["status": "ok"])
+        } else if dc.presentOptionsMenu(from: rect, in: host.view, animated: true) {
+          // 没有 App 声明支持该类型：退回完整选项菜单（含「存储到文件」、拷贝到…）
+          result(["status": "ok"])
+        } else {
+          result(["status": "no_app"])
+        }
+      }
+    }
+  }
+
+  private func topViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let window = scenes.flatMap { $0.windows }.first { $0.isKeyWindow } ?? scenes.first?.windows.first
+    var vc = window?.rootViewController
+    while let p = vc?.presentedViewController { vc = p }
+    return vc
   }
 
   /// 注册 iOS 视觉文字识别通道（VisionKit，免额外依赖/本地离线/极速安全）

@@ -48,6 +48,8 @@ kotlin {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    implementation("androidx.core:core-ktx:1.13.1") // FileProvider：打开方式 / 安装 APK
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1") // 本地 OCR（离线中文模型）
 }
 
 flutter {

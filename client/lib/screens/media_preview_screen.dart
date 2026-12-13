@@ -179,6 +179,19 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
     }
   }
 
+  /// 手机：用其他应用打开（Android 的 APK 调起安装器）
+  Future<void> _openWith() async {
+    setState(() => _busy = true);
+    try {
+      final msg = await _xfer.openWith(await _download());
+      if (msg != null) _toast(msg);
+    } catch (e) {
+      _toast('打开失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   void _toast(String s) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s)));
@@ -211,6 +224,16 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
                       onPressed: _busy ? null : _save,
                     ),
                   ),
+                  if (FileTransferService.supportsOpenWith) ...[
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: InkButton(
+                        label: !kIsWeb && Platform.isAndroid && FileTransferService.isApk(it.filename) ? '安装' : '打开方式',
+                        icon: Icons.open_in_new,
+                        onPressed: _busy ? null : _openWith,
+                      ),
+                    ),
+                  ],
                 ],
               ]),
             ),
